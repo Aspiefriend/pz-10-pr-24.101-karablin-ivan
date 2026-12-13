@@ -2,17 +2,21 @@ package com.example.pz10_pr_24101_karablin_ivan
 
 
 import android.Manifest
+import android.R.attr.onClick
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -23,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsActions.OnClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,7 +35,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,14 +60,35 @@ fun GalleryScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var actionTarget by remember { mutableStateOf<MediaEntry?>(null) }
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        actionTarget = null
+    }
+    val videoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo(),
+        onResult =  { success->
+            if(success){
+                scope.launch{
+                    pendingUri?.let { finalizePhotoOrVideo(context,it,true) }
+                }
+            }
+            else {
+                scope.launch{
+                    pendingUri?.let {deleteDraft(context,it)}
+                }
+            }
+
+        }
+    )
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
         onResult = { success ->
             if (success) {
                 scope.launch {
-                    pendingUri?.let { finalizePhoto(context, it) }
-                    mediaList = loadMedia(context)
+                    pendingUri?.let { finalizePhotoOrVideo(context, it, false) }
                 }
             } else {
                 scope.launch {
@@ -139,12 +168,20 @@ fun GalleryScreen() {
             )
             Spacer(modifier = Modifier.width(16.dp))
             Button(onClick = {
-                val uri = createPhotoUri(context)
+                val uri = createPhotoOrVideoUri(context, false)
                 pendingUri = uri
                 cameraLauncher.launch(uri)
             }) {
-                Text("Камера")
+                Text("Сделать фото")
             }
+            Spacer(modifier = Modifier.width(16.dp))
+            Button(onClick ={
+                val uri = createPhotoOrVideoUri(context, true)
+                pendingUri = uri
+                videoLauncher.launch(uri)
+
+            })
+            {Text("Сделать видео")}
         }
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -189,18 +226,22 @@ fun GalleryScreen() {
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
-                            .clickable {
-                                if (item.isVideo) {
-                                    val intent = Intent(
-                                        Intent.ACTION_VIEW, item.uri
-                                    ).apply {
-                                        setDataAndType(item.uri, "video/*")
-                                    }
-                                    context.startActivity(intent)
-                                } else {
-                                    selectedImage = item.uri
-                                }
-                            }
+                            .combinedClickable (
+                                onClick =
+                                    {
+                                        if (item.isVideo) {
+                                            val intent = Intent(
+                                                Intent.ACTION_VIEW, item.uri
+                                            ).apply {
+                                                setDataAndType(item.uri, "video/*")
+                                            }
+                                            context.startActivity(intent)
+                                        } else {
+                                            selectedImage = item.uri
+                                        }
+                                    },
+                                onLongClick = {actionTarget = item}
+                            )
                     ) {
                         AsyncImage(
                             model = item.uri,
@@ -234,6 +275,36 @@ fun GalleryScreen() {
                     contentDescription = "Фото",
                     modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp)
                 )
+            }
+        )
+    }
+
+    actionTarget?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { actionTarget = null },
+            title = { Text(entry.name) },
+            text = { Text("Скопировать файл или удалить его из галереи?") },
+            confirmButton = {
+                Row(horizontalArrangement =  Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = {
+                        copyMedia(context, entry)
+                        actionTarget = null
+                        scope.launch {
+                            mediaList = withContext(Dispatchers.IO) { loadMedia(context) }
+                        }
+                    }) { Text("Скопировать") }
+
+                    TextButton(onClick = {
+                        val pi = MediaStore.createDeleteRequest(
+                            context.contentResolver,
+                            listOf(entry.uri)
+                        )
+                        deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                    }) { Text("Удалить") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { actionTarget = null }) { Text("Отмена") }
             }
         )
     }

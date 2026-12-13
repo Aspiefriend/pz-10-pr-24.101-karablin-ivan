@@ -57,24 +57,57 @@ suspend fun loadMedia(context: Context): List<MediaEntry> =
         result.sortedByDescending { it.id }
     }
 
+fun copyMedia(context: Context, entry: MediaEntry) {
+    val resolver = context.contentResolver
 
-fun createPhotoUri(context: Context): Uri {
+    val collection = if (entry.isVideo)
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    else
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
     val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "photo_${System.currentTimeMillis()}.jpg")
-        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "copy_${entry.name}")
+        put(MediaStore.MediaColumns.MIME_TYPE,
+            if (entry.isVideo) "video/mp4" else "image/jpeg")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+
+    val newUri = resolver.insert(collection, values) ?: return
+
+    resolver.openInputStream(entry.uri)?.use { input ->
+        resolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+    }
+
+    resolver.update(
+        newUri,
+        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+        null, null
+    )
+}
+
+fun createPhotoOrVideoUri(context: Context, isVideo: Boolean): Uri {
+    val collection = if (isVideo)
+        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    else
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME,
+            "media_${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}")
+        put(MediaStore.MediaColumns.MIME_TYPE, if (isVideo) "video/mp4" else "image/jpeg")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)   // хоть первой, хоть последней — без разницы
     }
     return context.contentResolver.insert(
-        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        collection,
         values
     ) ?: throw IllegalStateException("MediaStore не создал запись")
 }
 
- suspend fun finalizePhoto(context: Context, uri: Uri) {
+ suspend fun finalizePhotoOrVideo(context: Context, uri: Uri, isVideo: Boolean) {
     withContext(Dispatchers.IO) {
         context.contentResolver.update(
             uri,
-            ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+            ContentValues().apply {  if(isVideo) put(MediaStore.Video.Media.IS_PENDING, 0) else put(MediaStore.Images.Media.IS_PENDING, 0) },
             null, null
         )
     }
